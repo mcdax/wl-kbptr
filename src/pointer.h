@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+#ifndef __POINTER_H_INCLUDED__
+#define __POINTER_H_INCLUDED__
+
+#include "state.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// Public seam used by main.c. Selects a backend at call time and performs the
+// absolute pointer move (plus click, taken from state->click).
+void move_pointer(
+    struct state *state, uint32_t x, uint32_t y, enum click click
+);
+
+// Same seam for the drag mode: presses the left button at the start point,
+// moves to the end point and releases it there.
+void drag_pointer(
+    struct state *state, uint32_t start_x, uint32_t start_y, uint32_t end_x,
+    uint32_t end_y
+);
+
+// wlroots backend (zwlr_virtual_pointer). Always built.
+void pointer_wlr_move(
+    struct state *state, uint32_t x, uint32_t y, enum click click
+);
+void pointer_wlr_drag(
+    struct state *state, uint32_t start_x, uint32_t start_y, uint32_t end_x,
+    uint32_t end_y
+);
+
+#if KDE_ENABLED
+// KDE backend (EIS + libei). Built only with -Dkde=enabled.
+bool pointer_kde_available(struct state *state);
+void pointer_kde_move(
+    struct state *state, uint32_t x, uint32_t y, enum click click
+);
+#endif
+
+#endif
