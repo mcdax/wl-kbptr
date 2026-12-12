@@ -51,11 +51,15 @@ void pointer_wlr_drag(
 // KWin backend (EIS + libei). Built only with -Dkwin=enabled.
 //
 // The EIS session is opened lazily on the first move and reused for every
-// subsequent move/click; pointer_kwin_destroy() tears it down at exit. A failed
-// connection is remembered so we don't retry (and re-prompt) on every
+// subsequent move/click/drag; pointer_kwin_destroy() tears it down at exit. A
+// failed connection is remembered so we don't retry (and re-prompt) on every
 // keystroke.
 void pointer_kwin_move(
     struct state *state, uint32_t x, uint32_t y, enum click click
+);
+void pointer_kwin_drag(
+    struct state *state, uint32_t start_x, uint32_t start_y, uint32_t end_x,
+    uint32_t end_y
 );
 void pointer_kwin_destroy(struct state *state);
 #endif

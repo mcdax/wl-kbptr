@@ -15,13 +15,13 @@
 
 #define MAX_REGIONS 16
 
-// Gap injected before the press and again before the release of a click. The
-// EIS round-trips order the frames but do not advance ei_now() far enough to
-// separate them, so without this pause press and release carry the same
-// millisecond timestamp, i.e. a zero-duration click. Qt accepts that, but
-// Chromium-based Wayland clients discard it. A gap on the order of tens of
-// milliseconds matches real hardware and is seen as a distinct press/release by
-// every toolkit.
+// Gap injected before the press and again before the release of a click (and
+// between the steps of a drag). The EIS round-trips order the frames but do not
+// advance ei_now() far enough to separate them, so without this pause press and
+// release carry the same millisecond timestamp, i.e. a zero-duration click. Qt
+// accepts that, but Chromium-based Wayland clients discard it. A gap on the
+// order of tens of milliseconds matches real hardware and is seen as a distinct
+// press/release by every toolkit.
 #define KWIN_CLICK_GAP_US 60000
 
 struct kwin_ei_state {
@@ -176,15 +176,12 @@ static struct kwin_ei_state *kwin_ensure_connected(struct state *state) {
     return s;
 }
 
-void pointer_kwin_move(
-    struct state *state, uint32_t x, uint32_t y, enum click click
+// Translate a point local to the current output into the absolute coordinates
+// libei expects for `device`.
+static void kwin_target_coords(
+    struct state *state, struct ei_device *device, uint32_t x, uint32_t y,
+    double *tx, double *ty
 ) {
-    struct kwin_ei_state *s = kwin_ensure_connected(state);
-    if (s == NULL) {
-        return;
-    }
-    struct ei_device *device = s->device;
-
     int32_t gx = state->current_output->x + (int32_t)x;
     int32_t gy = state->current_output->y + (int32_t)y;
 
@@ -201,11 +198,10 @@ void pointer_kwin_move(
         num_regions++;
     }
 
-    double              tx, ty;
     struct region_point p;
     if (map_global_to_region(regions, num_regions, gx, gy, &p)) {
-        tx = (double)regions[p.region_index].x + p.x;
-        ty = (double)regions[p.region_index].y + p.y;
+        *tx = (double)regions[p.region_index].x + p.x;
+        *ty = (double)regions[p.region_index].y + p.y;
     } else {
         // No region covers the target: send the raw global coordinates and let
         // the EIS implementation decide. This is also where a layout with more
@@ -216,56 +212,108 @@ void pointer_kwin_move(
             "coordinates.",
             gx, gy, num_regions
         );
-        tx = (double)gx;
-        ty = (double)gy;
+        *tx = (double)gx;
+        *ty = (double)gy;
     }
+}
 
-    // A sender must bracket emulated events with start/stop emulating, and
-    // each logical hardware event must be terminated by ei_device_frame(). The
-    // sequence number must increase on each start since the session is reused.
-    ei_device_start_emulating(device, ++s->sequence);
-
-    // Inject motion, press and release as separate frames, round-tripping with
-    // the EIS implementation between each step. This mirrors the working
-    // wlr_virtual_pointer path (pointer_wlr.c), which does a wl_display
-    // roundtrip after every event. Without the round-trips KWin receives the
-    // whole motion+press+release burst at once and the press/release share a
-    // near-identical ei_now() timestamp, producing a zero-duration click that
-    // does not reliably register. Each flush_until_pong() forces KWin to
-    // process the preceding frame -- and gives the press/release a real
-    // wall-clock gap -- before the next is sent.
-    uint64_t t_motion = ei_now(s->ei);
-    ei_device_pointer_motion_absolute(device, tx, ty);
-    ei_device_frame(device, t_motion);
+// Motion and button events are injected as separate frames, round-tripping
+// with the EIS implementation after each one. This mirrors the working
+// wlr_virtual_pointer path (pointer_wlr.c), which does a wl_display roundtrip
+// after every event. Without the round-trips KWin receives the whole
+// motion+press+release burst at once and the press/release share a
+// near-identical ei_now() timestamp, producing a zero-duration click that does
+// not reliably register. Each flush_until_pong() forces KWin to process the
+// preceding frame before the next is sent.
+static void kwin_send_motion(struct kwin_ei_state *s, double tx, double ty) {
+    uint64_t now = ei_now(s->ei);
+    ei_device_pointer_motion_absolute(s->device, tx, ty);
+    ei_device_frame(s->device, now);
     flush_until_pong(s);
+}
 
-    if (click != CLICK_NONE) {
-        uint32_t btn = click_to_button(click);
+static void
+kwin_send_button(struct kwin_ei_state *s, uint32_t btn, bool pressed) {
+    // Separate this event from the previous one in wall-clock time so a press
+    // and its release are not seen as a zero-duration click (see
+    // KWIN_CLICK_GAP_US).
+    usleep(KWIN_CLICK_GAP_US);
 
-        // Separate the press and release in wall-clock time so they are not
-        // seen as a zero-duration click (see KWIN_CLICK_GAP_US).
-        usleep(KWIN_CLICK_GAP_US);
+    uint64_t now = ei_now(s->ei);
+    ei_device_button_button(s->device, btn, pressed);
+    ei_device_frame(s->device, now);
+    flush_until_pong(s);
+}
 
-        uint64_t t_press = ei_now(s->ei);
-        ei_device_button_button(device, btn, true);
-        ei_device_frame(device, t_press);
-        flush_until_pong(s);
+// A sender must bracket emulated events with start/stop emulating, and each
+// logical hardware event must be terminated by ei_device_frame(). The sequence
+// number must increase on each start since the session is reused.
+static void kwin_start_emulating(struct kwin_ei_state *s) {
+    ei_device_start_emulating(s->device, ++s->sequence);
+}
 
-        usleep(KWIN_CLICK_GAP_US);
-
-        uint64_t t_release = ei_now(s->ei);
-        ei_device_button_button(device, btn, false);
-        ei_device_frame(device, t_release);
-        flush_until_pong(s);
-    }
-
-    ei_device_stop_emulating(device);
+static void kwin_stop_emulating(struct kwin_ei_state *s) {
+    ei_device_stop_emulating(s->device);
     ei_dispatch(s->ei);
 
     // Final round-trip to guarantee the queued frames (notably the final
     // button-release and stop-emulating) are written out. The session itself is
     // kept open for reuse and released by pointer_kwin_destroy() at exit.
     flush_until_pong(s);
+}
+
+void pointer_kwin_move(
+    struct state *state, uint32_t x, uint32_t y, enum click click
+) {
+    struct kwin_ei_state *s = kwin_ensure_connected(state);
+    if (s == NULL) {
+        return;
+    }
+
+    double tx, ty;
+    kwin_target_coords(state, s->device, x, y, &tx, &ty);
+
+    kwin_start_emulating(s);
+    kwin_send_motion(s, tx, ty);
+
+    if (click != CLICK_NONE) {
+        uint32_t btn = click_to_button(click);
+
+        kwin_send_button(s, btn, true);
+        kwin_send_button(s, btn, false);
+    }
+
+    kwin_stop_emulating(s);
+}
+
+void pointer_kwin_drag(
+    struct state *state, uint32_t start_x, uint32_t start_y, uint32_t end_x,
+    uint32_t end_y
+) {
+    struct kwin_ei_state *s = kwin_ensure_connected(state);
+    if (s == NULL) {
+        return;
+    }
+
+    double sx, sy, ex, ey;
+    kwin_target_coords(state, s->device, start_x, start_y, &sx, &sy);
+    kwin_target_coords(state, s->device, end_x, end_y, &ex, &ey);
+
+    uint32_t btn = click_to_button(CLICK_LEFT_BTN);
+
+    // Same sequence as pointer_wlr_drag(): press at the start point, move to
+    // the end point with the button held, release there.
+    kwin_start_emulating(s);
+    kwin_send_motion(s, sx, sy);
+    kwin_send_button(s, btn, true);
+
+    // Hold the button for a moment before moving, so the press and the motion
+    // that turns it into a drag are distinct in time, as for a click.
+    usleep(KWIN_CLICK_GAP_US);
+    kwin_send_motion(s, ex, ey);
+    kwin_send_button(s, btn, false);
+
+    kwin_stop_emulating(s);
 }
 
 void pointer_kwin_destroy(struct state *state) {

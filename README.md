@@ -70,7 +70,7 @@ For `wl-kbptr` to work, it requires the following protocols:
  - [`wlr-virtual-pointer-unstable-v1`](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1) to control the mouse pointer (on wlroots-based compositors),
  - and [`wlr-screencopy-unstable-v1`](https://wayland.app/protocols/wlr-screencopy-unstable-v1) (optional) to capture the screen for target detection in the `floating` mode.
 
-On KWin, pointer movement and clicks are driven via libei over KWin's EIS RemoteDesktop D-Bus interface instead of `wlr-virtual-pointer`; this requires a build with the `kwin` feature (see [build instructions](#from-sources)).
+On KWin, pointer movement, clicks and drags are driven via libei over KWin's EIS RemoteDesktop D-Bus interface instead of `wlr-virtual-pointer`; this requires a build with the `kwin` feature (see [build instructions](#from-sources)).
 
 Here are the compositors with which it has been tested:
 
