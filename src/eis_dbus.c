@@ -11,9 +11,12 @@
 #include <string.h>
 #include <unistd.h>
 
-// KWin EIS device-type bitmask (keyboard=1, pointer=2, touch=4). We request all
-// and let libei negotiate the pointer/button capabilities it actually binds.
-#define EIS_DEVICE_TYPES 7
+// KWin EIS device-type bitmask (keyboard=1, pointer=2, touch=4). Request the
+// pointer only: it covers the absolute-pointer and button capabilities we bind.
+// Asking for touch as well makes KWin give its absolute device a touch
+// capability, so the whole seat announces a touchscreen to every client for as
+// long as our session is open.
+#define EIS_DEVICE_TYPES 2
 
 bool eis_dbus_connect(struct eis_connection *conn) {
     conn->bus = NULL;
