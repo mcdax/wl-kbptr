@@ -290,11 +290,22 @@ static void handle_seat_capabilities(
     void *data, struct wl_seat *wl_seat, uint32_t capabilities
 ) {
     struct seat *seat = data;
+
+    // The compositor sends this event again whenever the capabilities of the
+    // seat change, which can happen while we are running: KWin, for instance,
+    // adds capabilities to the seat when our EIS session opens. Only get the
+    // keyboard once, otherwise each additional wl_keyboard delivers every key
+    // press one more time.
     if (capabilities & WL_SEAT_CAPABILITY_KEYBOARD) {
-        seat->wl_keyboard = wl_seat_get_keyboard(seat->wl_seat);
-        wl_keyboard_add_listener(
-            seat->wl_keyboard, &wl_keyboard_listener, data
-        );
+        if (seat->wl_keyboard == NULL) {
+            seat->wl_keyboard = wl_seat_get_keyboard(seat->wl_seat);
+            wl_keyboard_add_listener(
+                seat->wl_keyboard, &wl_keyboard_listener, data
+            );
+        }
+    } else if (seat->wl_keyboard != NULL) {
+        wl_keyboard_release(seat->wl_keyboard);
+        seat->wl_keyboard = NULL;
     }
 }
 
